@@ -1,17 +1,37 @@
 (() => {
-  const STORAGE_KEY = "prompt_notebook_v1";
+  const REPO_OWNER = "samehzarara123456-eng";
+  const REPO_NAME = "my-prompts";
+  const BRANCH = "main";
+  const DATA_PATH = "prompts.json";
+  const API_FILE_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${DATA_PATH}`;
+  const API_REPO_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}`;
+  const TOKEN_KEY = "prompt_notebook_gh_token";
 
+  const adminToggleBtn = document.getElementById("admin-toggle-btn");
+  const adminAuthPanel = document.getElementById("admin-auth-panel");
+  const closeAuthBtn = document.getElementById("close-auth-btn");
+  const authForm = document.getElementById("auth-form");
+  const tokenInput = document.getElementById("token-input");
+  const authSubmitBtn = document.getElementById("auth-submit-btn");
+  const authError = document.getElementById("auth-error");
+
+  const composerSection = document.getElementById("composer-section");
+  const logoutBtn = document.getElementById("logout-btn");
   const form = document.getElementById("prompt-form");
   const titleInput = document.getElementById("prompt-title");
   const tagInput = document.getElementById("prompt-tag");
   const contentInput = document.getElementById("prompt-content");
   const formError = document.getElementById("form-error");
+  const publishBtn = document.getElementById("publish-btn");
   const tagSuggestions = document.getElementById("tag-suggestions");
 
   const controlsBar = document.getElementById("controls-bar");
   const searchInput = document.getElementById("search-input");
   const tagFilters = document.getElementById("tag-filters");
   const promptList = document.getElementById("prompt-list");
+  const loadingState = document.getElementById("loading-state");
+  const loadError = document.getElementById("load-error");
+  const retryBtn = document.getElementById("retry-btn");
   const emptyState = document.getElementById("empty-state");
   const noResults = document.getElementById("no-results");
   const promptCount = document.getElementById("prompt-count");
@@ -21,7 +41,12 @@
   const importFile = document.getElementById("import-file");
   const toastEl = document.getElementById("toast");
 
-  let prompts = loadPrompts();
+  let prompts = [];
+  let fileSha = null;
+  let ghToken = loadToken();
+  let isLoading = true;
+  let hasLoadError = false;
+  let isSaving = false;
   let activeTag = "all";
   let searchQuery = "";
   let editingId = null;
@@ -29,19 +54,186 @@
   let expandedIds = new Set();
   let toastTimer = null;
 
-  function loadPrompts() {
+  function loadToken() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      return localStorage.getItem(TOKEN_KEY) || "";
     } catch {
-      return [];
+      return "";
     }
   }
 
-  function savePrompts() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(prompts));
+  function saveToken(token) {
+    ghToken = token;
+    try {
+      if (token) {
+        localStorage.setItem(TOKEN_KEY, token);
+      } else {
+        localStorage.removeItem(TOKEN_KEY);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
+  function isAdmin() {
+    return Boolean(ghToken);
+  }
+
+  function encodeBase64Utf8(str) {
+    const bytes = new TextEncoder().encode(str);
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function decodeBase64Utf8(base64) {
+    const clean = base64.replace(/\s+/g, "");
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+
+  function apiHeaders(token) {
+    const headers = {
+      Accept: "application/vnd.github+json",
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }
+
+  function normalizePrompts(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item) => item && typeof item.content === "string" && item.content.trim())
+      .map((item) => ({
+        id: typeof item.id === "string" ? item.id : createId(),
+        title: deriveTitle(typeof item.title === "string" ? item.title : "", item.content),
+        tag: typeof item.tag === "string" ? item.tag.trim() : "",
+        content: item.content.trim(),
+        createdAt: Number(item.createdAt) || Date.now(),
+        updatedAt: Number(item.updatedAt) || Number(item.createdAt) || Date.now(),
+      }));
+  }
+
+  async function fetchRemotePrompts() {
+    // 1) Try GitHub Contents API first so edits show up immediately without Pages cache lag.
+    try {
+      const res = await fetch(`${API_FILE_URL}?ref=${BRANCH}&t=${Date.now()}`, {
+        headers: apiHeaders(ghToken),
+        cache: "no-store",
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        fileSha = data.sha || null;
+        const decoded = decodeBase64Utf8(data.content || "");
+        return normalizePrompts(JSON.parse(decoded));
+      }
+
+      if (res.status === 404) {
+        fileSha = null;
+        return [];
+      }
+    } catch {
+      // Fall through to static file fallback
+    }
+
+    // 2) Fallback to static prompts.json served directly by GitHub Pages (unlimited reads).
+    const fallbackRes = await fetch(`./${DATA_PATH}?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (!fallbackRes.ok) {
+      throw new Error(`HTTP ${fallbackRes.status}`);
+    }
+    const data = await fallbackRes.json();
+    return normalizePrompts(data);
+  }
+
+  async function refreshFileSha() {
+    const res = await fetch(`${API_FILE_URL}?ref=${BRANCH}&t=${Date.now()}`, {
+      headers: apiHeaders(ghToken),
+      cache: "no-store",
+    });
+    if (res.status === 404) {
+      fileSha = null;
+      return null;
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub status ${res.status}`);
+    }
+    const data = await res.json();
+    fileSha = data.sha || null;
+    return fileSha;
+  }
+
+  async function commitPrompts(nextPrompts, commitMessage) {
+    if (!ghToken) {
+      throw new Error("NO_TOKEN");
+    }
+
+    await refreshFileSha();
+
+    const body = {
+      message: commitMessage,
+      content: encodeBase64Utf8(JSON.stringify(nextPrompts, null, 2) + "\n"),
+      branch: BRANCH,
+    };
+    if (fileSha) {
+      body.sha = fileSha;
+    }
+
+    const res = await fetch(API_FILE_URL, {
+      method: "PUT",
+      headers: {
+        ...apiHeaders(ghToken),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("AUTH_ERROR");
+    }
+    if (!res.ok) {
+      throw new Error(`SAVE_FAILED_${res.status}`);
+    }
+
+    const result = await res.json();
+    if (result && result.content && result.content.sha) {
+      fileSha = result.content.sha;
+    }
+  }
+
+  async function verifyToken(token) {
+    const res = await fetch(API_REPO_URL, {
+      headers: apiHeaders(token),
+      cache: "no-store",
+    });
+
+    if (res.status === 401) {
+      return { ok: false, reason: "المفتاح غير صحيح أو منتهي الصلاحية." };
+    }
+    if (!res.ok) {
+      return { ok: false, reason: "تعذّر التحقق من المفتاح، تأكد من صلاحياته." };
+    }
+
+    const repo = await res.json();
+    if (!repo.permissions || !repo.permissions.push) {
+      return {
+        ok: false,
+        reason: "المفتاح لا يملك صلاحية الكتابة على المستودع (Contents: Read and write).",
+      };
+    }
+
+    return { ok: true };
   }
 
   function createId() {
@@ -57,7 +249,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
-    }, 2200);
+    }, 2400);
   }
 
   function deriveTitle(title, content) {
@@ -141,6 +333,17 @@
     }
   }
 
+  function syncAdminUI() {
+    const admin = isAdmin();
+    composerSection.hidden = !admin;
+    adminToggleBtn.hidden = admin;
+    if (admin) {
+      adminAuthPanel.hidden = true;
+    }
+    publishBtn.disabled = isSaving;
+    publishBtn.textContent = isSaving ? "جارٍ النشر..." : "نشر البرومت";
+  }
+
   function renderTagControls() {
     const tags = getUniqueTags();
 
@@ -183,6 +386,14 @@
         render();
       });
       tagFilters.appendChild(btn);
+    }
+  }
+
+  function handleCommitError(err) {
+    if (err && err.message === "AUTH_ERROR") {
+      showToast("المفتاح غير صالح أو انتهت صلاحيته، سجّل الدخول مجددًا");
+    } else {
+      showToast("تعذّر النشر على GitHub، حاول مرة أخرى");
     }
   }
 
@@ -238,6 +449,7 @@
     cancelBtn.type = "button";
     cancelBtn.className = "btn btn-ghost";
     cancelBtn.textContent = "إلغاء";
+    cancelBtn.disabled = isSaving;
     cancelBtn.addEventListener("click", () => {
       editingId = null;
       render();
@@ -246,27 +458,56 @@
     const saveBtn = document.createElement("button");
     saveBtn.type = "submit";
     saveBtn.className = "btn btn-primary";
-    saveBtn.textContent = "حفظ التعديل";
+    saveBtn.disabled = isSaving;
+    saveBtn.textContent = isSaving ? "جارٍ الحفظ..." : "حفظ ونشر";
 
     actions.append(cancelBtn, saveBtn);
     editForm.append(row, contentField, actions);
 
-    editForm.addEventListener("submit", (e) => {
+    editForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (isSaving) return;
+
       const updatedContent = editContent.value.trim();
       if (!updatedContent) {
         editContent.focus();
         showToast("نص البرومت لا يمكن أن يكون فارغًا");
         return;
       }
-      item.title = deriveTitle(editTitle.value, updatedContent);
-      item.tag = editTag.value.trim();
-      item.content = updatedContent;
-      item.updatedAt = Date.now();
-      editingId = null;
-      savePrompts();
-      render();
-      showToast("تم حفظ التعديل");
+
+      const nextPrompts = prompts.map((p) =>
+        p.id === item.id
+          ? {
+              ...p,
+              title: deriveTitle(editTitle.value, updatedContent),
+              tag: editTag.value.trim(),
+              content: updatedContent,
+              updatedAt: Date.now(),
+            }
+          : p
+      );
+
+      isSaving = true;
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      saveBtn.textContent = "جارٍ الحفظ...";
+      syncAdminUI();
+
+      try {
+        await commitPrompts(nextPrompts, `Update prompt: ${deriveTitle(editTitle.value, updatedContent)}`);
+        prompts = nextPrompts;
+        editingId = null;
+        isSaving = false;
+        render();
+        showToast("تم حفظ التعديل ونشره للجميع");
+      } catch (err) {
+        isSaving = false;
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        saveBtn.textContent = "حفظ ونشر";
+        syncAdminUI();
+        handleCommitError(err);
+      }
     });
 
     article.appendChild(editForm);
@@ -274,7 +515,7 @@
   }
 
   function renderPromptCard(item) {
-    if (editingId === item.id) {
+    if (isAdmin() && editingId === item.id) {
       return renderEditCard(item);
     }
 
@@ -343,47 +584,78 @@
       meta.appendChild(toggleBtn);
     }
 
-    const actions = document.createElement("div");
-    actions.className = "prompt-actions";
+    foot.appendChild(meta);
 
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost";
-    editBtn.textContent = "تعديل";
-    editBtn.addEventListener("click", () => {
-      confirmingDeleteId = null;
-      editingId = item.id;
-      render();
-    });
+    if (isAdmin()) {
+      const actions = document.createElement("div");
+      actions.className = "prompt-actions";
 
-    const deleteBtn = document.createElement("button");
-    deleteBtn.type = "button";
-    const isConfirming = confirmingDeleteId === item.id;
-    deleteBtn.className = "btn btn-danger-ghost" + (isConfirming ? " is-confirming" : "");
-    deleteBtn.textContent = isConfirming ? "تأكيد الحذف؟" : "حذف";
-    deleteBtn.addEventListener("click", () => {
-      if (confirmingDeleteId !== item.id) {
-        confirmingDeleteId = item.id;
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost";
+      editBtn.textContent = "تعديل";
+      editBtn.disabled = isSaving;
+      editBtn.addEventListener("click", () => {
+        confirmingDeleteId = null;
+        editingId = item.id;
         render();
-        return;
-      }
-      prompts = prompts.filter((p) => p.id !== item.id);
-      confirmingDeleteId = null;
-      expandedIds.delete(item.id);
-      savePrompts();
-      render();
-      showToast("تم حذف البرومت");
-    });
+      });
 
-    actions.append(editBtn, deleteBtn);
-    foot.append(meta, actions);
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      const isConfirming = confirmingDeleteId === item.id;
+      deleteBtn.className = "btn btn-danger-ghost" + (isConfirming ? " is-confirming" : "");
+      deleteBtn.textContent = isConfirming ? "تأكيد الحذف؟" : "حذف";
+      deleteBtn.disabled = isSaving;
+      deleteBtn.addEventListener("click", async () => {
+        if (isSaving) return;
+        if (confirmingDeleteId !== item.id) {
+          confirmingDeleteId = item.id;
+          render();
+          return;
+        }
+
+        const nextPrompts = prompts.filter((p) => p.id !== item.id);
+        isSaving = true;
+        render();
+
+        try {
+          await commitPrompts(nextPrompts, `Delete prompt: ${item.title}`);
+          prompts = nextPrompts;
+          confirmingDeleteId = null;
+          expandedIds.delete(item.id);
+          showToast("تم حذف البرومت");
+        } catch (err) {
+          handleCommitError(err);
+        } finally {
+          isSaving = false;
+          render();
+        }
+      });
+
+      actions.append(editBtn, deleteBtn);
+      foot.appendChild(actions);
+    }
 
     article.append(head, body, foot);
     return article;
   }
 
   function render() {
+    syncAdminUI();
     promptCount.textContent = formatCount(prompts.length);
+
+    loadingState.hidden = !isLoading;
+    loadError.hidden = isLoading || !hasLoadError;
+
+    if (isLoading || hasLoadError) {
+      controlsBar.hidden = true;
+      promptList.innerHTML = "";
+      emptyState.hidden = true;
+      noResults.hidden = true;
+      return;
+    }
+
     controlsBar.hidden = prompts.length === 0;
     renderTagControls();
 
@@ -404,10 +676,79 @@
     }
   }
 
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const content = contentInput.value.trim();
+  async function initLoad() {
+    isLoading = true;
+    hasLoadError = false;
+    render();
 
+    try {
+      prompts = await fetchRemotePrompts();
+    } catch {
+      hasLoadError = true;
+    } finally {
+      isLoading = false;
+      render();
+    }
+  }
+
+  adminToggleBtn.addEventListener("click", () => {
+    adminAuthPanel.hidden = !adminAuthPanel.hidden;
+    authError.textContent = "";
+    if (!adminAuthPanel.hidden) {
+      tokenInput.focus();
+    }
+  });
+
+  closeAuthBtn.addEventListener("click", () => {
+    adminAuthPanel.hidden = true;
+    authError.textContent = "";
+  });
+
+  authForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const token = tokenInput.value.trim();
+    if (!token) {
+      authError.textContent = "أدخل مفتاح GitHub Token أولًا.";
+      tokenInput.focus();
+      return;
+    }
+
+    authError.textContent = "";
+    authSubmitBtn.disabled = true;
+    authSubmitBtn.textContent = "جارٍ التحقق...";
+
+    try {
+      const check = await verifyToken(token);
+      if (!check.ok) {
+        authError.textContent = check.reason;
+        return;
+      }
+      saveToken(token);
+      tokenInput.value = "";
+      adminAuthPanel.hidden = true;
+      showToast("تم تفعيل وضع الإدارة");
+      await initLoad();
+    } catch {
+      authError.textContent = "تعذّر الاتصال بـ GitHub، تحقق من الإنترنت.";
+    } finally {
+      authSubmitBtn.disabled = false;
+      authSubmitBtn.textContent = "تفعيل";
+    }
+  });
+
+  logoutBtn.addEventListener("click", () => {
+    saveToken("");
+    editingId = null;
+    confirmingDeleteId = null;
+    render();
+    showToast("تم الخروج من وضع الإدارة");
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (isSaving) return;
+
+    const content = contentInput.value.trim();
     if (!content) {
       formError.textContent = "اكتب نص البرومت أولًا.";
       contentInput.focus();
@@ -425,19 +766,27 @@
       updatedAt: now,
     };
 
-    prompts.unshift(newPrompt);
-    savePrompts();
-
-    titleInput.value = "";
-    tagInput.value = "";
-    contentInput.value = "";
-    activeTag = "all";
-    searchQuery = "";
-    searchInput.value = "";
-    confirmingDeleteId = null;
-
+    const nextPrompts = [newPrompt, ...prompts];
+    isSaving = true;
     render();
-    showToast("تم حفظ البرومت");
+
+    try {
+      await commitPrompts(nextPrompts, `Add prompt: ${newPrompt.title}`);
+      prompts = nextPrompts;
+      titleInput.value = "";
+      tagInput.value = "";
+      contentInput.value = "";
+      activeTag = "all";
+      searchQuery = "";
+      searchInput.value = "";
+      confirmingDeleteId = null;
+      showToast("تم نشر البرومت للجميع");
+    } catch (err) {
+      handleCommitError(err);
+    } finally {
+      isSaving = false;
+      render();
+    }
   });
 
   contentInput.addEventListener("input", () => {
@@ -459,9 +808,13 @@
     render();
   });
 
+  retryBtn.addEventListener("click", () => {
+    initLoad();
+  });
+
   exportBtn.addEventListener("click", () => {
     if (prompts.length === 0) {
-      showToast("لا توجد برومتات لتصديرها");
+      showToast("لا توجد برومتات لتنزيلها");
       return;
     }
     const blob = new Blob([JSON.stringify(prompts, null, 2)], {
@@ -475,17 +828,19 @@
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast("تم تنزيل النسخة الاحتياطية");
+    showToast("تم تنزيل ملف البرومتات");
   });
 
   importBtn.addEventListener("click", () => {
-    importFile.click();
+    if (!isSaving) {
+      importFile.click();
+    }
   });
 
   importFile.addEventListener("change", async (e) => {
     const file = e.target.files && e.target.files[0];
     importFile.value = "";
-    if (!file) return;
+    if (!file || isSaving) return;
 
     try {
       const text = await file.text();
@@ -495,6 +850,7 @@
       }
 
       const existingIds = new Set(prompts.map((p) => p.id));
+      const merged = [...prompts];
       let added = 0;
 
       for (const item of parsed) {
@@ -507,7 +863,7 @@
             : createId();
         existingIds.add(id);
 
-        prompts.push({
+        merged.push({
           id,
           title: deriveTitle(typeof item.title === "string" ? item.title : "", item.content),
           tag: typeof item.tag === "string" ? item.tag.trim() : "",
@@ -523,14 +879,24 @@
         return;
       }
 
-      prompts.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
-      savePrompts();
+      merged.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+
+      isSaving = true;
       render();
-      showToast(`تم استيراد ${formatCount(added)}`);
-    } catch {
-      showToast("تعذّر قراءة الملف، تأكد أنه ملف نسخة احتياطية صالح");
+      await commitPrompts(merged, `Import ${added} prompt(s)`);
+      prompts = merged;
+      showToast(`تم استيراد ونشر ${formatCount(added)}`);
+    } catch (err) {
+      if (err && (err.message === "AUTH_ERROR" || String(err.message).startsWith("SAVE_FAILED"))) {
+        handleCommitError(err);
+      } else {
+        showToast("تعذّر قراءة الملف، تأكد أنه ملف JSON صالح");
+      }
+    } finally {
+      isSaving = false;
+      render();
     }
   });
 
-  render();
+  initLoad();
 })();

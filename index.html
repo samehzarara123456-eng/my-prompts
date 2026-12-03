@@ -14,15 +14,57 @@
     <header class="header">
       <div class="header-main">
         <h1>دفتر البرومتات</h1>
-        <p class="subtitle">مساحة بسيطة لحفظ البرومتات ونسخها بضغطة واحدة.</p>
+        <p class="subtitle">مكتبة عامة للبرومتات جاهزة للتصفح والنسخ بضغطة واحدة.</p>
       </div>
       <div class="header-meta">
         <span id="prompt-count" class="count-badge">0 برومت</span>
+        <button type="button" id="admin-toggle-btn" class="btn btn-outline">وضع الإدارة</button>
       </div>
     </header>
 
     <main>
-      <section class="composer" aria-label="إضافة برومت جديد">
+      <section id="admin-auth-panel" class="panel" hidden aria-label="تسجيل دخول صاحب الموقع">
+        <div class="panel-head">
+          <h2>تفعيل وضع الإدارة</h2>
+          <button type="button" id="close-auth-btn" class="btn btn-ghost">إغلاق</button>
+        </div>
+        <p class="panel-desc">
+          للإضافة أو التعديل بحيث تظهر البرومتات لكل زوّار الموقع، أدخل مفتاح
+          <span class="ltr-inline">GitHub Token</span>
+          الخاص بك. يُحفظ المفتاح على متصفحك فقط ولا يُنشر أبدًا.
+        </p>
+        <p class="panel-help">
+          لإنشاء مفتاح سريع: افتح
+          <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">إعدادات GitHub Tokens</a>،
+          اختر المستودع <code dir="ltr">my-prompts</code> فقط، ثم فعّل صلاحية
+          <code dir="ltr">Contents: Read and write</code>.
+        </p>
+        <form id="auth-form" class="auth-form" novalidate>
+          <input
+            type="password"
+            id="token-input"
+            placeholder="github_pat_..."
+            dir="ltr"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          >
+          <button type="submit" id="auth-submit-btn" class="btn btn-primary">تفعيل</button>
+        </form>
+        <p id="auth-error" class="form-error" role="alert" aria-live="polite"></p>
+      </section>
+
+      <section id="composer-section" class="composer" hidden aria-label="إضافة برومت جديد">
+        <div class="composer-bar">
+          <span class="admin-pill">وضع الإدارة مفعّل — أي حفظ يُنشر فورًا للجميع</span>
+          <div class="composer-bar-actions">
+            <button type="button" id="import-btn" class="link-btn">استيراد JSON</button>
+            <input type="file" id="import-file" accept="application/json,.json" hidden>
+            <span class="sep" aria-hidden="true">|</span>
+            <button type="button" id="logout-btn" class="link-btn link-danger">خروج</button>
+          </div>
+        </div>
+
         <form id="prompt-form" novalidate>
           <div class="form-row">
             <div class="field field-title">
@@ -68,8 +110,8 @@
           <div class="form-actions">
             <span id="form-error" class="form-error" role="alert" aria-live="polite"></span>
             <div class="form-actions-left">
-              <span class="shortcut-hint">للحفظ السريع <kbd dir="ltr">Ctrl+Enter</kbd></span>
-              <button type="submit" class="btn btn-primary">حفظ البرومت</button>
+              <span class="shortcut-hint">للنشر السريع <kbd dir="ltr">Ctrl+Enter</kbd></span>
+              <button type="submit" id="publish-btn" class="btn btn-primary">نشر البرومت</button>
             </div>
           </div>
         </form>
@@ -92,11 +134,19 @@
         <div id="tag-filters" class="tag-filters" role="group" aria-label="تصفية حسب التصنيف"></div>
       </section>
 
-      <section class="list-section" aria-label="البرومتات المحفوظة">
+      <section class="list-section" aria-label="البرومتات العامة">
+        <div id="loading-state" class="empty-state">
+          <p class="empty-title">جارٍ تحميل البرومتات...</p>
+        </div>
+        <div id="load-error" class="empty-state" hidden>
+          <p class="empty-title">تعذّر تحميل البرومتات</p>
+          <p class="empty-desc">تأكد من اتصالك بالإنترنت ثم حاول مرة أخرى.</p>
+          <button type="button" id="retry-btn" class="btn btn-outline retry-btn">إعادة المحاولة</button>
+        </div>
         <div id="prompt-list" class="prompt-list"></div>
-        <div id="empty-state" class="empty-state">
-          <p class="empty-title">لا توجد برومتات محفوظة بعد</p>
-          <p class="empty-desc">اكتب أول برومت في المربع بالأعلى واضغط «حفظ البرومت». تُحفظ بياناتك تلقائيًا على هذا المتصفح.</p>
+        <div id="empty-state" class="empty-state" hidden>
+          <p class="empty-title">لا توجد برومتات منشورة بعد</p>
+          <p class="empty-desc">إذا كنت صاحب الموقع، اضغط «وضع الإدارة» بالأعلى لإضافة أول برومت عام.</p>
         </div>
         <div id="no-results" class="empty-state" hidden>
           <p class="empty-title">لا توجد نتائج مطابقة</p>
@@ -106,12 +156,9 @@
     </main>
 
     <footer class="footer">
-      <p class="storage-note">الحفظ محلي داخل المتصفح</p>
+      <p class="storage-note">البرومتات عامة ومتاحة لجميع الزوّار عبر GitHub</p>
       <div class="backup-actions">
-        <button type="button" id="export-btn" class="link-btn">تصدير نسخة احتياطية</button>
-        <span class="sep" aria-hidden="true">|</span>
-        <button type="button" id="import-btn" class="link-btn">استيراد نسخة</button>
-        <input type="file" id="import-file" accept="application/json,.json" hidden>
+        <button type="button" id="export-btn" class="link-btn">تنزيل البرومتات (JSON)</button>
       </div>
     </footer>
   </div>
