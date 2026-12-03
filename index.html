@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>دفتر البرومتات</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-main">
+        <h1>دفتر البرومتات</h1>
+        <p class="subtitle">مساحة بسيطة لحفظ البرومتات ونسخها بضغطة واحدة.</p>
+      </div>
+      <div class="header-meta">
+        <span id="prompt-count" class="count-badge">0 برومت</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="composer" aria-label="إضافة برومت جديد">
+        <form id="prompt-form" novalidate>
+          <div class="form-row">
+            <div class="field field-title">
+              <label for="prompt-title">العنوان</label>
+              <input
+                type="text"
+                id="prompt-title"
+                name="title"
+                placeholder="مثال: تلخيص مقال علمي"
+                dir="auto"
+                autocomplete="off"
+                maxlength="120"
+              >
+            </div>
+            <div class="field field-tag">
+              <label for="prompt-tag">التصنيف <span class="optional">(اختياري)</span></label>
+              <input
+                type="text"
+                id="prompt-tag"
+                name="tag"
+                placeholder="مثال: كتابة، برمجة"
+                dir="auto"
+                autocomplete="off"
+                maxlength="40"
+                list="tag-suggestions"
+              >
+              <datalist id="tag-suggestions"></datalist>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="prompt-content">نص البرومت</label>
+            <textarea
+              id="prompt-content"
+              name="content"
+              rows="4"
+              placeholder="اكتب البرومت هنا..."
+              dir="auto"
+              required
+            ></textarea>
+          </div>
+
+          <div class="form-actions">
+            <span id="form-error" class="form-error" role="alert" aria-live="polite"></span>
+            <div class="form-actions-left">
+              <span class="shortcut-hint">للحفظ السريع <kbd dir="ltr">Ctrl+Enter</kbd></span>
+              <button type="submit" class="btn btn-primary">حفظ البرومت</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section id="controls-bar" class="controls" hidden aria-label="بحث وتصفية">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <input
+            type="search"
+            id="search-input"
+            placeholder="ابحث في العناوين أو النصوص..."
+            dir="auto"
+            autocomplete="off"
+          >
+        </div>
+        <div id="tag-filters" class="tag-filters" role="group" aria-label="تصفية حسب التصنيف"></div>
+      </section>
+
+      <section class="list-section" aria-label="البرومتات المحفوظة">
+        <div id="prompt-list" class="prompt-list"></div>
+        <div id="empty-state" class="empty-state">
+          <p class="empty-title">لا توجد برومتات محفوظة بعد</p>
+          <p class="empty-desc">اكتب أول برومت في المربع بالأعلى واضغط «حفظ البرومت». تُحفظ بياناتك تلقائيًا على هذا المتصفح.</p>
+        </div>
+        <div id="no-results" class="empty-state" hidden>
+          <p class="empty-title">لا توجد نتائج مطابقة</p>
+          <p class="empty-desc">جرّب كلمة بحث أخرى أو اختر «الكل» من التصنيفات.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p class="storage-note">الحفظ محلي داخل المتصفح</p>
+      <div class="backup-actions">
+        <button type="button" id="export-btn" class="link-btn">تصدير نسخة احتياطية</button>
+        <span class="sep" aria-hidden="true">|</span>
+        <button type="button" id="import-btn" class="link-btn">استيراد نسخة</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
