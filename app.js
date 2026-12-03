@@ -22,7 +22,13 @@
   const form = document.getElementById("prompt-form");
   const titleInput = document.getElementById("prompt-title");
   const tagInput = document.getElementById("prompt-tag");
+  const primaryVersionMeta = document.getElementById("primary-version-meta");
+  const primaryVersionLabelInput = document.getElementById("prompt-version-label");
+  const primaryVersionNoteInput = document.getElementById("prompt-version-note");
+  const primaryContentLabel = document.getElementById("primary-content-label");
+  const addComposerVersionBtn = document.getElementById("add-composer-version-btn");
   const contentInput = document.getElementById("prompt-content");
+  const extraVersionsList = document.getElementById("extra-versions-list");
   const formError = document.getElementById("form-error");
   const publishBtn = document.getElementById("publish-btn");
   const tagSuggestions = document.getElementById("tag-suggestions");
@@ -51,9 +57,14 @@
   let isSaving = false;
   let activeTag = "all";
   let searchQuery = "";
+  let selectedVersionIds = new Map();
   let editingId = null;
+  let editDraft = null;
+  let addingVersionForId = null;
   let confirmingDeleteId = null;
-  let expandedIds = new Set();
+  let confirmingDeleteVersionId = null;
+  let expandedKeys = new Set();
+  let composerExtraVersions = [];
   let toastTimer = null;
 
   function loadToken() {
@@ -166,18 +177,96 @@
     return headers;
   }
 
+  function createId(prefix = "p") {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) {
+      return crypto.randomUUID();
+    }
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function defaultVersionLabel(index) {
+    return `الإصدار ${index + 1}`;
+  }
+
+  function normalizePromptItem(item, forcedId) {
+    if (!item || typeof item !== "object") return null;
+
+    const id = forcedId || (typeof item.id === "string" && item.id.trim() ? item.id.trim() : createId());
+    const itemCreatedAt = Number(item.createdAt) || Date.now();
+    const itemUpdatedAt = Number(item.updatedAt) || itemCreatedAt;
+
+    let versions = [];
+    if (Array.isArray(item.versions)) {
+      const seenVersionIds = new Set();
+      for (const rawVersion of item.versions) {
+        if (!rawVersion || typeof rawVersion.content !== "string" || !rawVersion.content.trim()) {
+          continue;
+        }
+        const vCreated = Number(rawVersion.createdAt) || itemCreatedAt;
+        const vUpdated = Number(rawVersion.updatedAt) || vCreated;
+        let vId = typeof rawVersion.id === "string" && rawVersion.id.trim() ? rawVersion.id.trim() : createId("v");
+        if (seenVersionIds.has(vId)) {
+          vId = createId("v");
+        }
+        seenVersionIds.add(vId);
+
+        versions.push({
+          id: vId,
+          label:
+            typeof rawVersion.label === "string" && rawVersion.label.trim()
+              ? rawVersion.label.trim()
+              : defaultVersionLabel(versions.length),
+          note: typeof rawVersion.note === "string" ? rawVersion.note.trim() : "",
+          content: rawVersion.content.trim(),
+          createdAt: vCreated,
+          updatedAt: vUpdated,
+        });
+      }
+    }
+
+    if (versions.length === 0) {
+      if (typeof item.content !== "string" || !item.content.trim()) {
+        return null;
+      }
+      versions = [
+        {
+          id: `${id}_v1`,
+          label: defaultVersionLabel(0),
+          note: "",
+          content: item.content.trim(),
+          createdAt: itemCreatedAt,
+          updatedAt: itemUpdatedAt,
+        },
+      ];
+    }
+
+    const latestVersion = versions[versions.length - 1];
+    const maxUpdated = Math.max(
+      itemUpdatedAt,
+      ...versions.map((v) => v.updatedAt || v.createdAt || 0)
+    );
+
+    return {
+      id,
+      title: deriveTitle(typeof item.title === "string" ? item.title : "", latestVersion.content),
+      tag: typeof item.tag === "string" ? item.tag.trim() : "",
+      content: latestVersion.content,
+      versions,
+      createdAt: itemCreatedAt,
+      updatedAt: maxUpdated,
+    };
+  }
+
   function normalizePrompts(raw) {
     if (!Array.isArray(raw)) return [];
-    return raw
-      .filter((item) => item && typeof item.content === "string" && item.content.trim())
-      .map((item) => ({
-        id: typeof item.id === "string" ? item.id : createId(),
-        title: deriveTitle(typeof item.title === "string" ? item.title : "", item.content),
-        tag: typeof item.tag === "string" ? item.tag.trim() : "",
-        content: item.content.trim(),
-        createdAt: Number(item.createdAt) || Date.now(),
-        updatedAt: Number(item.updatedAt) || Number(item.createdAt) || Date.now(),
-      }));
+    const result = [];
+    for (const item of raw) {
+      const normalized = normalizePromptItem(item);
+      if (normalized) {
+        result.push(normalized);
+      }
+    }
+    return result;
   }
 
   async function fetchRemotePrompts() {
@@ -291,13 +380,6 @@
     return { ok: true };
   }
 
-  function createId() {
-    if (typeof crypto !== "undefined" && crypto.randomUUID) {
-      return crypto.randomUUID();
-    }
-    return "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
-  }
-
   function showToast(message) {
     toastEl.textContent = message;
     toastEl.hidden = false;
@@ -322,6 +404,13 @@
     return `${n} برومت`;
   }
 
+  function formatVersionCount(n) {
+    if (n === 1) return "إصدار واحد";
+    if (n === 2) return "إصداران";
+    if (n >= 3 && n <= 10) return `${n} إصدارات`;
+    return `${n} إصدار`;
+  }
+
   function formatDate(timestamp) {
     try {
       return new Intl.DateTimeFormat("ar", {
@@ -344,6 +433,43 @@
     return Array.from(tags);
   }
 
+  function versionMatchesQuery(version, q) {
+    return (
+      version.content.toLowerCase().includes(q) ||
+      (version.label && version.label.toLowerCase().includes(q)) ||
+      (version.note && version.note.toLowerCase().includes(q))
+    );
+  }
+
+  function getActiveVersion(item) {
+    const selectedId = selectedVersionIds.get(item.id);
+    if (selectedId) {
+      const found = item.versions.find((v) => v.id === selectedId);
+      if (found) return found;
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const latest = item.versions[item.versions.length - 1];
+      const matchesMeta =
+        item.title.toLowerCase().includes(q) ||
+        (item.tag && item.tag.toLowerCase().includes(q));
+      if (!matchesMeta && !versionMatchesQuery(latest, q)) {
+        const matched = item.versions.find((v) => versionMatchesQuery(v, q));
+        if (matched) return matched;
+      }
+    }
+
+    return item.versions[item.versions.length - 1];
+  }
+
+  function shouldShowVersionBar(item) {
+    if (item.versions.length > 1) return true;
+    const only = item.versions[0];
+    if (!only) return false;
+    return only.label !== defaultVersionLabel(0) || Boolean(only.note);
+  }
+
   function getFilteredPrompts() {
     const q = searchQuery.trim().toLowerCase();
     return prompts.filter((item) => {
@@ -352,13 +478,13 @@
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
-        item.content.toLowerCase().includes(q) ||
-        (item.tag && item.tag.toLowerCase().includes(q))
+        (item.tag && item.tag.toLowerCase().includes(q)) ||
+        item.versions.some((v) => versionMatchesQuery(v, q))
       );
     });
   }
 
-  async function copyText(text, buttonEl) {
+  async function copyText(text, buttonEl, labelSuffix) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -382,7 +508,7 @@
           buttonEl.classList.remove("is-copied");
         }, 1600);
       }
-      showToast("تم نسخ البرومت");
+      showToast(labelSuffix ? `تم نسخ البرومت (${labelSuffix})` : "تم نسخ البرومت");
     } catch {
       showToast("تعذّر النسخ تلقائيًا، انسخ النص يدويًا");
     }
@@ -397,6 +523,102 @@
     }
     publishBtn.disabled = isSaving;
     publishBtn.textContent = isSaving ? "جارٍ النشر..." : "نشر البرومت";
+    addComposerVersionBtn.disabled = isSaving;
+  }
+
+  function renderComposerExtraVersions() {
+    const hasExtras = composerExtraVersions.length > 0;
+    primaryVersionMeta.hidden = !hasExtras;
+    primaryContentLabel.textContent = hasExtras ? "نص الإصدار 1" : "نص البرومت";
+    extraVersionsList.hidden = !hasExtras;
+    extraVersionsList.innerHTML = "";
+
+    composerExtraVersions.forEach((draft, idx) => {
+      const versionNum = idx + 2;
+      const box = document.createElement("div");
+      box.className = "composer-version-item";
+
+      const head = document.createElement("div");
+      head.className = "composer-version-head";
+
+      const title = document.createElement("span");
+      title.className = "composer-version-title";
+      title.textContent = `الإصدار ${versionNum}`;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "link-btn link-danger";
+      removeBtn.textContent = "حذف الإصدار";
+      removeBtn.disabled = isSaving;
+      removeBtn.addEventListener("click", () => {
+        composerExtraVersions = composerExtraVersions.filter((v) => v.id !== draft.id);
+        renderComposerExtraVersions();
+      });
+
+      head.append(title, removeBtn);
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "version-meta-row";
+
+      const labelField = document.createElement("div");
+      labelField.className = "field";
+      const labelEl = document.createElement("label");
+      labelEl.innerHTML = `اسم الإصدار ${versionNum} <span class="optional">(اختياري)</span>`;
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.dir = "auto";
+      labelInput.maxLength = 60;
+      labelInput.placeholder = `مثال: الإصدار ${versionNum}، نسخة تفصيلية`;
+      labelInput.value = draft.label;
+      labelInput.addEventListener("input", (e) => {
+        draft.label = e.target.value;
+      });
+      labelField.append(labelEl, labelInput);
+
+      const noteField = document.createElement("div");
+      noteField.className = "field";
+      const noteEl = document.createElement("label");
+      noteEl.innerHTML = `ملاحظة <span class="optional">(اختياري)</span>`;
+      const noteInput = document.createElement("input");
+      noteInput.type = "text";
+      noteInput.dir = "auto";
+      noteInput.maxLength = 120;
+      noteInput.placeholder = "مثال: أسلوب مختلف أو مختصر";
+      noteInput.value = draft.note;
+      noteInput.addEventListener("input", (e) => {
+        draft.note = e.target.value;
+      });
+      noteField.append(noteEl, noteInput);
+
+      metaRow.append(labelField, noteField);
+
+      const contentField = document.createElement("div");
+      contentField.className = "field";
+      const contentLabel = document.createElement("label");
+      contentLabel.textContent = `نص الإصدار ${versionNum}`;
+      const textarea = document.createElement("textarea");
+      textarea.rows = 4;
+      textarea.dir = "auto";
+      textarea.placeholder = `اكتب نص الإصدار ${versionNum} هنا...`;
+      textarea.value = draft.content;
+      textarea.dataset.extraVersionId = draft.id;
+      textarea.addEventListener("input", (e) => {
+        draft.content = e.target.value;
+        if (formError.textContent && e.target.value.trim()) {
+          formError.textContent = "";
+        }
+      });
+      textarea.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          form.requestSubmit();
+        }
+      });
+      contentField.append(contentLabel, textarea);
+
+      box.append(head, metaRow, contentField);
+      extraVersionsList.appendChild(box);
+    });
   }
 
   function renderTagControls() {
@@ -452,12 +674,215 @@
     }
   }
 
+  function renderAddVersionPanel(item, currentVersion) {
+    const panel = document.createElement("div");
+    panel.className = "add-version-panel";
+
+    const head = document.createElement("div");
+    head.className = "add-version-head";
+
+    const title = document.createElement("h3");
+    title.textContent = `إضافة إصدار جديد (${defaultVersionLabel(item.versions.length)})`;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-ghost";
+    closeBtn.textContent = "إغلاق";
+    closeBtn.disabled = isSaving;
+    closeBtn.addEventListener("click", () => {
+      addingVersionForId = null;
+      render();
+    });
+
+    head.append(title, closeBtn);
+
+    const addForm = document.createElement("form");
+    addForm.className = "edit-form";
+    addForm.noValidate = true;
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "version-meta-row";
+
+    const labelField = document.createElement("div");
+    labelField.className = "field";
+    const labelEl = document.createElement("label");
+    labelEl.innerHTML = `اسم الإصدار <span class="optional">(اختياري)</span>`;
+    const labelInput = document.createElement("input");
+    labelInput.type = "text";
+    labelInput.dir = "auto";
+    labelInput.maxLength = 60;
+    labelInput.placeholder = `مثال: ${defaultVersionLabel(item.versions.length)}، نسخة مختصرة`;
+    labelField.append(labelEl, labelInput);
+
+    const noteField = document.createElement("div");
+    noteField.className = "field";
+    const noteEl = document.createElement("label");
+    noteEl.innerHTML = `ملاحظة <span class="optional">(اختياري)</span>`;
+    const noteInput = document.createElement("input");
+    noteInput.type = "text";
+    noteInput.dir = "auto";
+    noteInput.maxLength = 120;
+    noteInput.placeholder = "مثال: أكثر تفصيلًا أو أسرع";
+    noteField.append(noteEl, noteInput);
+
+    metaRow.append(labelField, noteField);
+
+    const contentField = document.createElement("div");
+    contentField.className = "field";
+
+    const contentHead = document.createElement("div");
+    contentHead.className = "field-head";
+
+    const contentLabel = document.createElement("label");
+    contentLabel.textContent = "نص الإصدار الجديد";
+
+    const cloneBtn = document.createElement("button");
+    cloneBtn.type = "button";
+    cloneBtn.className = "link-btn link-accent";
+    cloneBtn.textContent = "استنساخ نص الإصدار الحالي للتعديل عليه";
+    cloneBtn.disabled = isSaving;
+
+    contentHead.append(contentLabel, cloneBtn);
+
+    const contentArea = document.createElement("textarea");
+    contentArea.rows = 5;
+    contentArea.dir = "auto";
+    contentArea.placeholder = "اكتب نص الإصدار الجديد هنا...";
+
+    cloneBtn.addEventListener("click", () => {
+      contentArea.value = currentVersion.content;
+      contentArea.focus();
+      showToast("تم نسخ نص الإصدار الحالي");
+    });
+
+    contentArea.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        addForm.requestSubmit();
+      }
+    });
+
+    contentField.append(contentHead, contentArea);
+
+    const actions = document.createElement("div");
+    actions.className = "edit-actions";
+
+    const errMsg = document.createElement("span");
+    errMsg.className = "form-error";
+    errMsg.setAttribute("role", "alert");
+
+    const endActions = document.createElement("div");
+    endActions.className = "edit-actions-end";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-ghost";
+    cancelBtn.textContent = "إلغاء";
+    cancelBtn.disabled = isSaving;
+    cancelBtn.addEventListener("click", () => {
+      addingVersionForId = null;
+      render();
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn btn-primary";
+    saveBtn.disabled = isSaving;
+    saveBtn.textContent = isSaving ? "جارٍ النشر..." : "حفظ ونشر الإصدار";
+
+    endActions.append(cancelBtn, saveBtn);
+    actions.append(errMsg, endActions);
+
+    addForm.append(metaRow, contentField, actions);
+
+    addForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (isSaving) return;
+
+      const newContent = contentArea.value.trim();
+      if (!newContent) {
+        errMsg.textContent = "اكتب نص الإصدار الجديد أولًا.";
+        contentArea.focus();
+        return;
+      }
+
+      errMsg.textContent = "";
+      const now = Date.now();
+      const newVersion = {
+        id: createId("v"),
+        label: labelInput.value.trim() || defaultVersionLabel(item.versions.length),
+        note: noteInput.value.trim(),
+        content: newContent,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const nextPrompts = prompts.map((p) => {
+        if (p.id !== item.id) return p;
+        const nextVersions = [...p.versions, newVersion];
+        return {
+          ...p,
+          content: newVersion.content,
+          versions: nextVersions,
+          updatedAt: now,
+        };
+      });
+
+      isSaving = true;
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      closeBtn.disabled = true;
+      cloneBtn.disabled = true;
+      saveBtn.textContent = "جارٍ النشر...";
+      syncAdminUI();
+
+      try {
+        await commitPrompts(nextPrompts, `Add version (${newVersion.label}) to prompt: ${item.title}`);
+        prompts = nextPrompts;
+        selectedVersionIds.set(item.id, newVersion.id);
+        addingVersionForId = null;
+        isSaving = false;
+        render();
+        showToast(`تم نشر ${newVersion.label} للجميع`);
+      } catch (err) {
+        isSaving = false;
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        closeBtn.disabled = false;
+        cloneBtn.disabled = false;
+        saveBtn.textContent = "حفظ ونشر الإصدار";
+        syncAdminUI();
+        handleCommitError(err);
+      }
+    });
+
+    panel.append(head, addForm);
+    return panel;
+  }
+
   function renderEditCard(item) {
+    if (!editDraft || editDraft.id !== item.id) {
+      const active = getActiveVersion(item);
+      editDraft = {
+        id: item.id,
+        title: item.title,
+        tag: item.tag || "",
+        versions: item.versions.map((v) => ({ ...v })),
+        activeVersionId: active.id,
+      };
+    }
+
+    let activeDraftVersion =
+      editDraft.versions.find((v) => v.id === editDraft.activeVersionId) ||
+      editDraft.versions[editDraft.versions.length - 1];
+    editDraft.activeVersionId = activeDraftVersion.id;
+
     const article = document.createElement("article");
     article.className = "prompt-card";
 
     const editForm = document.createElement("form");
     editForm.className = "edit-form";
+    editForm.noValidate = true;
 
     const row = document.createElement("div");
     row.className = "form-row";
@@ -470,7 +895,10 @@
     editTitle.type = "text";
     editTitle.dir = "auto";
     editTitle.maxLength = 120;
-    editTitle.value = item.title;
+    editTitle.value = editDraft.title;
+    editTitle.addEventListener("input", (e) => {
+      editDraft.title = e.target.value;
+    });
     titleField.append(titleLabel, editTitle);
 
     const tagField = document.createElement("div");
@@ -481,24 +909,144 @@
     editTag.type = "text";
     editTag.dir = "auto";
     editTag.maxLength = 40;
-    editTag.value = item.tag || "";
+    editTag.value = editDraft.tag;
     editTag.setAttribute("list", "tag-suggestions");
+    editTag.addEventListener("input", (e) => {
+      editDraft.tag = e.target.value;
+    });
     tagField.append(tagLabel, editTag);
 
     row.append(titleField, tagField);
 
+    const versionBox = document.createElement("div");
+    versionBox.className = "edit-version-box";
+
+    const tabButtonsById = new Map();
+
+    if (editDraft.versions.length > 1) {
+      const vHead = document.createElement("div");
+      vHead.className = "edit-version-head";
+
+      const caption = document.createElement("span");
+      caption.className = "edit-version-caption";
+      caption.textContent = "اختر الإصدار للتعديل:";
+
+      const vBar = document.createElement("div");
+      vBar.className = "version-bar";
+      vBar.setAttribute("role", "tablist");
+      vBar.style.marginBottom = "0";
+
+      editDraft.versions.forEach((v, idx) => {
+        const tabBtn = document.createElement("button");
+        tabBtn.type = "button";
+        tabBtn.setAttribute("role", "tab");
+        const isCurrent = v.id === activeDraftVersion.id;
+        tabBtn.setAttribute("aria-selected", String(isCurrent));
+        tabBtn.className = "version-tab" + (isCurrent ? " is-active" : "");
+        tabBtn.dir = "auto";
+        tabBtn.textContent = v.label.trim() || defaultVersionLabel(idx);
+        tabBtn.disabled = isSaving;
+        tabBtn.addEventListener("click", () => {
+          confirmingDeleteVersionId = null;
+          editDraft.activeVersionId = v.id;
+          render();
+        });
+        tabButtonsById.set(v.id, tabBtn);
+        vBar.appendChild(tabBtn);
+      });
+
+      vHead.append(caption, vBar);
+      versionBox.appendChild(vHead);
+    }
+
+    const activeIdx = editDraft.versions.findIndex((v) => v.id === activeDraftVersion.id);
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "version-meta-row";
+    metaRow.style.marginBottom = "0";
+
+    const vLabelField = document.createElement("div");
+    vLabelField.className = "field";
+    const vLabelEl = document.createElement("label");
+    vLabelEl.innerHTML = `اسم الإصدار <span class="optional">(اختياري)</span>`;
+    const editVersionLabel = document.createElement("input");
+    editVersionLabel.type = "text";
+    editVersionLabel.dir = "auto";
+    editVersionLabel.maxLength = 60;
+    editVersionLabel.placeholder = defaultVersionLabel(activeIdx);
+    editVersionLabel.value = activeDraftVersion.label;
+    editVersionLabel.addEventListener("input", (e) => {
+      activeDraftVersion.label = e.target.value;
+      const tabBtn = tabButtonsById.get(activeDraftVersion.id);
+      if (tabBtn) {
+        tabBtn.textContent = e.target.value.trim() || defaultVersionLabel(activeIdx);
+      }
+    });
+    vLabelField.append(vLabelEl, editVersionLabel);
+
+    const vNoteField = document.createElement("div");
+    vNoteField.className = "field";
+    const vNoteEl = document.createElement("label");
+    vNoteEl.innerHTML = `ملاحظة الإصدار <span class="optional">(اختياري)</span>`;
+    const editVersionNote = document.createElement("input");
+    editVersionNote.type = "text";
+    editVersionNote.dir = "auto";
+    editVersionNote.maxLength = 120;
+    editVersionNote.placeholder = "مثال: نسخة مختصرة أو مفصلة";
+    editVersionNote.value = activeDraftVersion.note || "";
+    editVersionNote.addEventListener("input", (e) => {
+      activeDraftVersion.note = e.target.value;
+    });
+    vNoteField.append(vNoteEl, editVersionNote);
+
+    metaRow.append(vLabelField, vNoteField);
+
     const contentField = document.createElement("div");
     contentField.className = "field";
     const contentLabel = document.createElement("label");
-    contentLabel.textContent = "نص البرومت";
+    contentLabel.textContent = editDraft.versions.length > 1 ? "نص هذا الإصدار" : "نص البرومت";
     const editContent = document.createElement("textarea");
     editContent.rows = 5;
     editContent.dir = "auto";
-    editContent.value = item.content;
+    editContent.value = activeDraftVersion.content;
+    editContent.addEventListener("input", (e) => {
+      activeDraftVersion.content = e.target.value;
+    });
     contentField.append(contentLabel, editContent);
+
+    versionBox.append(metaRow, contentField);
 
     const actions = document.createElement("div");
     actions.className = "edit-actions";
+
+    if (editDraft.versions.length > 1) {
+      const deleteVersionBtn = document.createElement("button");
+      deleteVersionBtn.type = "button";
+      const isConfirmingVer = confirmingDeleteVersionId === activeDraftVersion.id;
+      deleteVersionBtn.className =
+        "btn btn-danger-ghost" + (isConfirmingVer ? " is-confirming" : "");
+      deleteVersionBtn.textContent = isConfirmingVer ? "تأكيد حذف هذا الإصدار؟" : "حذف هذا الإصدار";
+      deleteVersionBtn.disabled = isSaving;
+      deleteVersionBtn.addEventListener("click", () => {
+        if (isSaving) return;
+        if (confirmingDeleteVersionId !== activeDraftVersion.id) {
+          confirmingDeleteVersionId = activeDraftVersion.id;
+          render();
+          return;
+        }
+        const removedIdx = editDraft.versions.findIndex((v) => v.id === activeDraftVersion.id);
+        editDraft.versions = editDraft.versions.filter((v) => v.id !== activeDraftVersion.id);
+        const nextIdx = Math.max(0, Math.min(removedIdx, editDraft.versions.length - 1));
+        editDraft.activeVersionId = editDraft.versions[nextIdx].id;
+        confirmingDeleteVersionId = null;
+        render();
+        showToast("تمت إزالة الإصدار — اضغط «حفظ ونشر» لتأكيد التغيير");
+      });
+      actions.appendChild(deleteVersionBtn);
+    }
+
+    const endActions = document.createElement("div");
+    endActions.className = "edit-actions-end";
 
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
@@ -507,6 +1055,8 @@
     cancelBtn.disabled = isSaving;
     cancelBtn.addEventListener("click", () => {
       editingId = null;
+      editDraft = null;
+      confirmingDeleteVersionId = null;
       render();
     });
 
@@ -516,28 +1066,58 @@
     saveBtn.disabled = isSaving;
     saveBtn.textContent = isSaving ? "جارٍ الحفظ..." : "حفظ ونشر";
 
-    actions.append(cancelBtn, saveBtn);
-    editForm.append(row, contentField, actions);
+    endActions.append(cancelBtn, saveBtn);
+    actions.appendChild(endActions);
+
+    editForm.append(row, versionBox, actions);
 
     editForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (isSaving) return;
 
-      const updatedContent = editContent.value.trim();
-      if (!updatedContent) {
-        editContent.focus();
-        showToast("نص البرومت لا يمكن أن يكون فارغًا");
+      const emptyVersion = editDraft.versions.find((v) => !v.content.trim());
+      if (emptyVersion) {
+        editDraft.activeVersionId = emptyVersion.id;
+        render();
+        showToast("نص الإصدار لا يمكن أن يكون فارغًا");
         return;
       }
+
+      const now = Date.now();
+      const origById = new Map(item.versions.map((v) => [v.id, v]));
+      const cleanedVersions = editDraft.versions.map((v, idx) => {
+        const cleanLabel = v.label.trim() || defaultVersionLabel(idx);
+        const cleanNote = (v.note || "").trim();
+        const cleanContent = v.content.trim();
+        const orig = origById.get(v.id);
+        const changed =
+          !orig ||
+          orig.label !== cleanLabel ||
+          (orig.note || "") !== cleanNote ||
+          orig.content !== cleanContent;
+        return {
+          id: v.id,
+          label: cleanLabel,
+          note: cleanNote,
+          content: cleanContent,
+          createdAt: v.createdAt || now,
+          updatedAt: changed ? now : v.updatedAt || v.createdAt || now,
+        };
+      });
+
+      const latestVersion = cleanedVersions[cleanedVersions.length - 1];
+      const finalTitle = deriveTitle(editDraft.title, latestVersion.content);
+      const finalTag = editDraft.tag.trim();
 
       const nextPrompts = prompts.map((p) =>
         p.id === item.id
           ? {
               ...p,
-              title: deriveTitle(editTitle.value, updatedContent),
-              tag: editTag.value.trim(),
-              content: updatedContent,
-              updatedAt: Date.now(),
+              title: finalTitle,
+              tag: finalTag,
+              content: latestVersion.content,
+              versions: cleanedVersions,
+              updatedAt: now,
             }
           : p
       );
@@ -549,9 +1129,12 @@
       syncAdminUI();
 
       try {
-        await commitPrompts(nextPrompts, `Update prompt: ${deriveTitle(editTitle.value, updatedContent)}`);
+        await commitPrompts(nextPrompts, `Update prompt: ${finalTitle}`);
         prompts = nextPrompts;
+        selectedVersionIds.set(item.id, editDraft.activeVersionId);
         editingId = null;
+        editDraft = null;
+        confirmingDeleteVersionId = null;
         isSaving = false;
         render();
         showToast("تم حفظ التعديل ونشره للجميع");
@@ -573,6 +1156,9 @@
     if (isAdmin() && editingId === item.id) {
       return renderEditCard(item);
     }
+
+    const activeVersion = getActiveVersion(item);
+    const hasMultipleVersions = item.versions.length > 1;
 
     const article = document.createElement("article");
     article.className = "prompt-card";
@@ -597,21 +1183,73 @@
       titleGroup.appendChild(tagBadge);
     }
 
+    if (hasMultipleVersions) {
+      const countBadge = document.createElement("span");
+      countBadge.className = "prompt-version-count";
+      countBadge.textContent = formatVersionCount(item.versions.length);
+      titleGroup.appendChild(countBadge);
+    }
+
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "btn btn-copy";
     copyBtn.textContent = "نسخ";
-    copyBtn.addEventListener("click", () => copyText(item.content, copyBtn));
+    copyBtn.addEventListener("click", () =>
+      copyText(activeVersion.content, copyBtn, hasMultipleVersions ? activeVersion.label : "")
+    );
 
     head.append(titleGroup, copyBtn);
+    article.appendChild(head);
 
-    const isLong = item.content.length > 280 || item.content.split(/\r?\n/).length > 5;
-    const isExpanded = expandedIds.has(item.id);
+    if (shouldShowVersionBar(item)) {
+      const versionBar = document.createElement("div");
+      versionBar.className = "version-bar";
+      versionBar.setAttribute("role", "tablist");
+      versionBar.setAttribute("aria-label", "إصدارات البرومت");
+
+      item.versions.forEach((version, idx) => {
+        const tabBtn = document.createElement("button");
+        tabBtn.type = "button";
+        tabBtn.setAttribute("role", "tab");
+        const isCurrent = version.id === activeVersion.id;
+        tabBtn.setAttribute("aria-selected", String(isCurrent));
+        tabBtn.className = "version-tab" + (isCurrent ? " is-active" : "");
+        tabBtn.dir = "auto";
+        tabBtn.textContent = version.label;
+
+        if (hasMultipleVersions && idx === item.versions.length - 1) {
+          tabBtn.title = "أحدث إصدار";
+        }
+
+        tabBtn.addEventListener("click", () => {
+          selectedVersionIds.set(item.id, version.id);
+          render();
+        });
+
+        versionBar.appendChild(tabBtn);
+      });
+
+      article.appendChild(versionBar);
+    }
+
+    if (activeVersion.note) {
+      const noteEl = document.createElement("p");
+      noteEl.className = "version-note";
+      noteEl.dir = "auto";
+      noteEl.textContent = activeVersion.note;
+      article.appendChild(noteEl);
+    }
+
+    const expandKey = `${item.id}:${activeVersion.id}`;
+    const isLong =
+      activeVersion.content.length > 280 || activeVersion.content.split(/\r?\n/).length > 5;
+    const isExpanded = expandedKeys.has(expandKey);
 
     const body = document.createElement("p");
     body.className = "prompt-body" + (isLong && !isExpanded ? " is-clamped" : "");
     body.dir = "auto";
-    body.textContent = item.content;
+    body.textContent = activeVersion.content;
+    article.appendChild(body);
 
     const foot = document.createElement("div");
     foot.className = "prompt-card-foot";
@@ -620,7 +1258,7 @@
     meta.className = "prompt-meta";
 
     const dateSpan = document.createElement("span");
-    dateSpan.textContent = formatDate(item.updatedAt || item.createdAt);
+    dateSpan.textContent = formatDate(activeVersion.updatedAt || activeVersion.createdAt);
     meta.appendChild(dateSpan);
 
     if (isLong) {
@@ -630,9 +1268,9 @@
       toggleBtn.textContent = isExpanded ? "عرض أقل" : "عرض كامل النص";
       toggleBtn.addEventListener("click", () => {
         if (isExpanded) {
-          expandedIds.delete(item.id);
+          expandedKeys.delete(expandKey);
         } else {
-          expandedIds.add(item.id);
+          expandedKeys.add(expandKey);
         }
         render();
       });
@@ -645,6 +1283,19 @@
       const actions = document.createElement("div");
       actions.className = "prompt-actions";
 
+      const addVersionBtn = document.createElement("button");
+      addVersionBtn.type = "button";
+      addVersionBtn.className = "btn btn-version-add";
+      addVersionBtn.textContent = addingVersionForId === item.id ? "إغلاق الإصدار" : "+ إصدار جديد";
+      addVersionBtn.disabled = isSaving;
+      addVersionBtn.addEventListener("click", () => {
+        confirmingDeleteId = null;
+        editingId = null;
+        editDraft = null;
+        addingVersionForId = addingVersionForId === item.id ? null : item.id;
+        render();
+      });
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "btn btn-ghost";
@@ -652,7 +1303,16 @@
       editBtn.disabled = isSaving;
       editBtn.addEventListener("click", () => {
         confirmingDeleteId = null;
+        confirmingDeleteVersionId = null;
+        addingVersionForId = null;
         editingId = item.id;
+        editDraft = {
+          id: item.id,
+          title: item.title,
+          tag: item.tag || "",
+          versions: item.versions.map((v) => ({ ...v })),
+          activeVersionId: activeVersion.id,
+        };
         render();
       });
 
@@ -660,12 +1320,17 @@
       deleteBtn.type = "button";
       const isConfirming = confirmingDeleteId === item.id;
       deleteBtn.className = "btn btn-danger-ghost" + (isConfirming ? " is-confirming" : "");
-      deleteBtn.textContent = isConfirming ? "تأكيد الحذف؟" : "حذف";
+      deleteBtn.textContent = isConfirming
+        ? hasMultipleVersions
+          ? `تأكيد حذف الكل (${formatVersionCount(item.versions.length)})؟`
+          : "تأكيد الحذف؟"
+        : "حذف";
       deleteBtn.disabled = isSaving;
       deleteBtn.addEventListener("click", async () => {
         if (isSaving) return;
         if (confirmingDeleteId !== item.id) {
           confirmingDeleteId = item.id;
+          addingVersionForId = null;
           render();
           return;
         }
@@ -678,7 +1343,12 @@
           await commitPrompts(nextPrompts, `Delete prompt: ${item.title}`);
           prompts = nextPrompts;
           confirmingDeleteId = null;
-          expandedIds.delete(item.id);
+          selectedVersionIds.delete(item.id);
+          for (const key of Array.from(expandedKeys)) {
+            if (key.startsWith(`${item.id}:`)) {
+              expandedKeys.delete(key);
+            }
+          }
           showToast("تم حذف البرومت");
         } catch (err) {
           handleCommitError(err);
@@ -688,11 +1358,16 @@
         }
       });
 
-      actions.append(editBtn, deleteBtn);
+      actions.append(addVersionBtn, editBtn, deleteBtn);
       foot.appendChild(actions);
     }
 
-    article.append(head, body, foot);
+    article.appendChild(foot);
+
+    if (isAdmin() && addingVersionForId === item.id) {
+      article.appendChild(renderAddVersionPanel(item, activeVersion));
+    }
+
     return article;
   }
 
@@ -802,29 +1477,83 @@
   logoutBtn.addEventListener("click", () => {
     saveToken("", false);
     editingId = null;
+    editDraft = null;
+    addingVersionForId = null;
     confirmingDeleteId = null;
+    confirmingDeleteVersionId = null;
     render();
     showToast("تم الخروج من وضع الإدارة");
+  });
+
+  addComposerVersionBtn.addEventListener("click", () => {
+    if (isSaving) return;
+    const nextDraft = {
+      id: createId("cv"),
+      label: "",
+      note: "",
+      content: "",
+    };
+    composerExtraVersions.push(nextDraft);
+    renderComposerExtraVersions();
+    const addedTextarea = extraVersionsList.querySelector(
+      `textarea[data-extra-version-id="${nextDraft.id}"]`
+    );
+    if (addedTextarea) {
+      addedTextarea.focus();
+    }
   });
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isSaving) return;
 
-    const content = contentInput.value.trim();
-    if (!content) {
-      formError.textContent = "اكتب نص البرومت أولًا.";
+    const firstContent = contentInput.value.trim();
+    if (!firstContent) {
+      formError.textContent =
+        composerExtraVersions.length > 0 ? "اكتب نص الإصدار 1 أولًا." : "اكتب نص البرومت أولًا.";
       contentInput.focus();
       return;
     }
 
+    for (let i = 0; i < composerExtraVersions.length; i++) {
+      if (!composerExtraVersions[i].content.trim()) {
+        formError.textContent = `اكتب نص الإصدار ${i + 2} أو احذفه قبل النشر.`;
+        const emptyArea = extraVersionsList.querySelector(
+          `textarea[data-extra-version-id="${composerExtraVersions[i].id}"]`
+        );
+        if (emptyArea) emptyArea.focus();
+        return;
+      }
+    }
+
     formError.textContent = "";
     const now = Date.now();
+    const versions = [
+      {
+        id: createId("v"),
+        label: primaryVersionLabelInput.value.trim() || defaultVersionLabel(0),
+        note: primaryVersionNoteInput.value.trim(),
+        content: firstContent,
+        createdAt: now,
+        updatedAt: now,
+      },
+      ...composerExtraVersions.map((draft, idx) => ({
+        id: createId("v"),
+        label: draft.label.trim() || defaultVersionLabel(idx + 1),
+        note: draft.note.trim(),
+        content: draft.content.trim(),
+        createdAt: now + idx + 1,
+        updatedAt: now + idx + 1,
+      })),
+    ];
+
+    const latestVersion = versions[versions.length - 1];
     const newPrompt = {
       id: createId(),
-      title: deriveTitle(titleInput.value, content),
+      title: deriveTitle(titleInput.value, versions[0].content),
       tag: tagInput.value.trim(),
-      content,
+      content: latestVersion.content,
+      versions,
       createdAt: now,
       updatedAt: now,
     };
@@ -838,12 +1567,20 @@
       prompts = nextPrompts;
       titleInput.value = "";
       tagInput.value = "";
+      primaryVersionLabelInput.value = "";
+      primaryVersionNoteInput.value = "";
       contentInput.value = "";
+      composerExtraVersions = [];
+      renderComposerExtraVersions();
       activeTag = "all";
       searchQuery = "";
       searchInput.value = "";
       confirmingDeleteId = null;
-      showToast("تم نشر البرومت للجميع");
+      showToast(
+        versions.length > 1
+          ? `تم نشر البرومت مع ${formatVersionCount(versions.length)}`
+          : "تم نشر البرومت للجميع"
+      );
     } catch (err) {
       handleCommitError(err);
     } finally {
@@ -917,23 +1654,14 @@
       let added = 0;
 
       for (const item of parsed) {
-        if (!item || typeof item.content !== "string" || !item.content.trim()) {
-          continue;
-        }
-        const id =
-          typeof item.id === "string" && !existingIds.has(item.id)
-            ? item.id
+        const candidateId =
+          item && typeof item.id === "string" && item.id.trim() && !existingIds.has(item.id.trim())
+            ? item.id.trim()
             : createId();
-        existingIds.add(id);
-
-        merged.push({
-          id,
-          title: deriveTitle(typeof item.title === "string" ? item.title : "", item.content),
-          tag: typeof item.tag === "string" ? item.tag.trim() : "",
-          content: item.content.trim(),
-          createdAt: Number(item.createdAt) || Date.now(),
-          updatedAt: Number(item.updatedAt) || Date.now(),
-        });
+        const normalized = normalizePromptItem(item, candidateId);
+        if (!normalized) continue;
+        existingIds.add(normalized.id);
+        merged.push(normalized);
         added++;
       }
 

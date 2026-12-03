@@ -217,9 +217,59 @@ body {
   gap: 0.375rem;
 }
 
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .field label {
   font-size: 0.875rem;
   font-weight: 600;
+  color: var(--ink);
+}
+
+.version-meta-row {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.extra-versions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.875rem;
+}
+
+.composer-version-item {
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.875rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.composer-version-item input[type="text"],
+.composer-version-item textarea {
+  background: var(--surface);
+}
+
+.composer-version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.composer-version-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -503,6 +553,146 @@ textarea {
   padding: 0.1rem 0.6rem;
 }
 
+.prompt-version-count {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid #d6e4ff;
+  border-radius: 999px;
+  padding: 0.1rem 0.55rem;
+}
+
+/* Version Switcher */
+.version-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.625rem;
+}
+
+.version-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.25rem 0.65rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.version-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.version-tab.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: #93c5fd;
+  font-weight: 600;
+}
+
+.version-tab-latest {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.version-note {
+  margin: 0 0 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--ink-muted);
+  padding-inline-start: 0.6rem;
+  border-inline-start: 2px solid #bfdbfe;
+}
+
+.btn-version-add {
+  background: transparent;
+  color: var(--accent);
+  padding: 0.375rem 0.625rem;
+  font-weight: 600;
+}
+
+.btn-version-add:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+/* Inline Add Version Panel */
+.add-version-panel {
+  margin-top: 0.875rem;
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--border);
+}
+
+.add-version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.add-version-head h3 {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Edit Version Box */
+.edit-version-box {
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.875rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.edit-version-box input[type="text"],
+.edit-version-box textarea {
+  background: var(--surface);
+}
+
+.edit-version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.edit-version-caption {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.edit-actions-end {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
 .prompt-body {
   margin: 0;
   font-size: 0.9375rem;
@@ -549,13 +739,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-}
-
-.edit-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
 }
 
 /* Empty State */
@@ -621,6 +804,17 @@ textarea {
   color: var(--accent);
 }
 
+.link-accent {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.link-accent:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
 .link-danger:hover {
   color: var(--danger);
 }
@@ -660,8 +854,19 @@ textarea {
     justify-content: space-between;
   }
 
-  .form-row {
+  .form-row,
+  .version-meta-row {
     grid-template-columns: 1fr;
+  }
+
+  .prompt-card-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .prompt-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
   .auth-form {

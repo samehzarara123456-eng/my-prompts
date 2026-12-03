@@ -88,8 +88,38 @@
             </div>
           </div>
 
+          <div id="primary-version-meta" class="version-meta-row" hidden>
+            <div class="field">
+              <label for="prompt-version-label">اسم الإصدار 1 <span class="optional">(اختياري)</span></label>
+              <input
+                type="text"
+                id="prompt-version-label"
+                name="versionLabel"
+                placeholder="مثال: الإصدار 1، نسخة مختصرة"
+                dir="auto"
+                autocomplete="off"
+                maxlength="60"
+              >
+            </div>
+            <div class="field">
+              <label for="prompt-version-note">ملاحظة <span class="optional">(اختياري)</span></label>
+              <input
+                type="text"
+                id="prompt-version-note"
+                name="versionNote"
+                placeholder="مثال: النسخة الأساسية"
+                dir="auto"
+                autocomplete="off"
+                maxlength="120"
+              >
+            </div>
+          </div>
+
           <div class="field">
-            <label for="prompt-content">نص البرومت</label>
+            <div class="field-head">
+              <label for="prompt-content" id="primary-content-label">نص البرومت</label>
+              <button type="button" id="add-composer-version-btn" class="link-btn link-accent">+ إضافة إصدار آخر</button>
+            </div>
             <textarea
               id="prompt-content"
               name="content"
@@ -99,6 +129,8 @@
               required
             ></textarea>
           </div>
+
+          <div id="extra-versions-list" class="extra-versions-list" hidden></div>
 
           <div class="form-actions">
             <span id="form-error" class="form-error" role="alert" aria-live="polite"></span>
@@ -119,7 +151,7 @@
           <input
             type="search"
             id="search-input"
-            placeholder="ابحث في العناوين أو النصوص..."
+            placeholder="ابحث في العناوين أو النصوص أو الإصدارات..."
             dir="auto"
             autocomplete="off"
           >
