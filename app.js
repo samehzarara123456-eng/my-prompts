@@ -3,6 +3,7 @@
   const REPO_NAME = "my-prompts";
   const BRANCH = "main";
   const DATA_PATH = "prompts.json";
+  const VAULT_PATH = "vault.json";
   const API_FILE_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${DATA_PATH}`;
   const API_REPO_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}`;
   const TOKEN_KEY = "prompt_notebook_gh_token";
@@ -11,7 +12,8 @@
   const adminAuthPanel = document.getElementById("admin-auth-panel");
   const closeAuthBtn = document.getElementById("close-auth-btn");
   const authForm = document.getElementById("auth-form");
-  const tokenInput = document.getElementById("token-input");
+  const passwordInput = document.getElementById("password-input");
+  const rememberMeInput = document.getElementById("remember-me");
   const authSubmitBtn = document.getElementById("auth-submit-btn");
   const authError = document.getElementById("auth-error");
 
@@ -56,19 +58,23 @@
 
   function loadToken() {
     try {
-      return localStorage.getItem(TOKEN_KEY) || "";
+      return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || "";
     } catch {
       return "";
     }
   }
 
-  function saveToken(token) {
+  function saveToken(token, remember) {
     ghToken = token;
     try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
       if (token) {
-        localStorage.setItem(TOKEN_KEY, token);
-      } else {
-        localStorage.removeItem(TOKEN_KEY);
+        if (remember) {
+          localStorage.setItem(TOKEN_KEY, token);
+        } else {
+          sessionStorage.setItem(TOKEN_KEY, token);
+        }
       }
     } catch {
       // Ignore storage restrictions
@@ -77,6 +83,16 @@
 
   function isAdmin() {
     return Boolean(ghToken);
+  }
+
+  function base64ToBytes(base64) {
+    const clean = base64.replace(/\s+/g, "");
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
   }
 
   function encodeBase64Utf8(str) {
@@ -90,13 +106,54 @@
   }
 
   function decodeBase64Utf8(base64) {
-    const clean = base64.replace(/\s+/g, "");
-    const binary = atob(clean);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder("utf-8").decode(base64ToBytes(base64));
+  }
+
+  async function unlockVaultWithPassword(password) {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error("NO_CRYPTO");
     }
-    return new TextDecoder("utf-8").decode(bytes);
+
+    const res = await fetch(`./${VAULT_PATH}?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error("VAULT_MISSING");
+    }
+
+    const vault = await res.json();
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveKey"]
+    );
+
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: base64ToBytes(vault.salt),
+        iterations: Number(vault.iterations) || 600000,
+        hash: "SHA-256",
+      },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"]
+    );
+
+    try {
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: base64ToBytes(vault.iv) },
+        aesKey,
+        base64ToBytes(vault.ct)
+      );
+      return new TextDecoder("utf-8").decode(plainBuf);
+    } catch {
+      throw new Error("WRONG_PASSWORD");
+    }
   }
 
   function apiHeaders(token) {
@@ -124,7 +181,6 @@
   }
 
   async function fetchRemotePrompts() {
-    // 1) Try GitHub Contents API first so edits show up immediately without Pages cache lag.
     try {
       const res = await fetch(`${API_FILE_URL}?ref=${BRANCH}&t=${Date.now()}`, {
         headers: apiHeaders(ghToken),
@@ -146,7 +202,6 @@
       // Fall through to static file fallback
     }
 
-    // 2) Fallback to static prompts.json served directly by GitHub Pages (unlimited reads).
     const fallbackRes = await fetch(`./${DATA_PATH}?t=${Date.now()}`, {
       cache: "no-store",
     });
@@ -219,17 +274,17 @@
     });
 
     if (res.status === 401) {
-      return { ok: false, reason: "المفتاح غير صحيح أو منتهي الصلاحية." };
+      return { ok: false, reason: "مفتاح النشر منتهي الصلاحية أو تم إلغاؤه." };
     }
     if (!res.ok) {
-      return { ok: false, reason: "تعذّر التحقق من المفتاح، تأكد من صلاحياته." };
+      return { ok: false, reason: "تعذّر الاتصال بـ GitHub، حاول مرة أخرى." };
     }
 
     const repo = await res.json();
     if (!repo.permissions || !repo.permissions.push) {
       return {
         ok: false,
-        reason: "المفتاح لا يملك صلاحية الكتابة على المستودع (Contents: Read and write).",
+        reason: "صلاحية الكتابة غير متوفرة على المستودع.",
       };
     }
 
@@ -391,9 +446,9 @@
 
   function handleCommitError(err) {
     if (err && err.message === "AUTH_ERROR") {
-      showToast("المفتاح غير صالح أو انتهت صلاحيته، سجّل الدخول مجددًا");
+      showToast("انتهت صلاحية الجلسة، أعد الدخول بكلمة السر");
     } else {
-      showToast("تعذّر النشر على GitHub، حاول مرة أخرى");
+      showToast("تعذّر النشر حاليًا، حاول مرة أخرى");
     }
   }
 
@@ -695,7 +750,7 @@
     adminAuthPanel.hidden = !adminAuthPanel.hidden;
     authError.textContent = "";
     if (!adminAuthPanel.hidden) {
-      tokenInput.focus();
+      passwordInput.focus();
     }
   });
 
@@ -706,10 +761,10 @@
 
   authForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const token = tokenInput.value.trim();
-    if (!token) {
-      authError.textContent = "أدخل مفتاح GitHub Token أولًا.";
-      tokenInput.focus();
+    const password = passwordInput.value;
+    if (!password) {
+      authError.textContent = "أدخل كلمة السر أولًا.";
+      passwordInput.focus();
       return;
     }
 
@@ -718,26 +773,34 @@
     authSubmitBtn.textContent = "جارٍ التحقق...";
 
     try {
+      const token = await unlockVaultWithPassword(password);
       const check = await verifyToken(token);
       if (!check.ok) {
         authError.textContent = check.reason;
         return;
       }
-      saveToken(token);
-      tokenInput.value = "";
+      saveToken(token, rememberMeInput.checked);
+      passwordInput.value = "";
       adminAuthPanel.hidden = true;
-      showToast("تم تفعيل وضع الإدارة");
+      showToast("تم الدخول إلى وضع الإدارة");
       await initLoad();
-    } catch {
-      authError.textContent = "تعذّر الاتصال بـ GitHub، تحقق من الإنترنت.";
+    } catch (err) {
+      if (err && err.message === "WRONG_PASSWORD") {
+        authError.textContent = "كلمة السر غير صحيحة.";
+        passwordInput.select();
+      } else if (err && err.message === "NO_CRYPTO") {
+        authError.textContent = "افتح الموقع عبر رابط HTTPS الآمن لتفعيل وضع الإدارة.";
+      } else {
+        authError.textContent = "تعذّر التحقق، تأكد من اتصالك بالإنترنت ثم حاول مجددًا.";
+      }
     } finally {
       authSubmitBtn.disabled = false;
-      authSubmitBtn.textContent = "تفعيل";
+      authSubmitBtn.textContent = "دخول";
     }
   });
 
   logoutBtn.addEventListener("click", () => {
-    saveToken("");
+    saveToken("", false);
     editingId = null;
     confirmingDeleteId = null;
     render();

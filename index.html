@@ -23,34 +23,27 @@
     </header>
 
     <main>
-      <section id="admin-auth-panel" class="panel" hidden aria-label="تسجيل دخول صاحب الموقع">
+      <section id="admin-auth-panel" class="panel" hidden aria-label="دخول وضع الإدارة">
         <div class="panel-head">
-          <h2>تفعيل وضع الإدارة</h2>
+          <h2>دخول وضع الإدارة</h2>
           <button type="button" id="close-auth-btn" class="btn btn-ghost">إغلاق</button>
         </div>
-        <p class="panel-desc">
-          للإضافة أو التعديل بحيث تظهر البرومتات لكل زوّار الموقع، أدخل مفتاح
-          <span class="ltr-inline">GitHub Token</span>
-          الخاص بك. يُحفظ المفتاح على متصفحك فقط ولا يُنشر أبدًا.
-        </p>
-        <p class="panel-help">
-          لإنشاء مفتاح سريع: افتح
-          <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">إعدادات GitHub Tokens</a>،
-          اختر المستودع <code dir="ltr">my-prompts</code> فقط، ثم فعّل صلاحية
-          <code dir="ltr">Contents: Read and write</code>.
-        </p>
+        <p class="panel-desc">أدخل كلمة السر للإضافة أو التعديل بحيث تظهر التغييرات لجميع زوّار الموقع.</p>
         <form id="auth-form" class="auth-form" novalidate>
           <input
             type="password"
-            id="token-input"
-            placeholder="github_pat_..."
+            id="password-input"
+            placeholder="أدخل كلمة السر"
             dir="ltr"
-            autocomplete="off"
-            spellcheck="false"
+            autocomplete="current-password"
             required
           >
-          <button type="submit" id="auth-submit-btn" class="btn btn-primary">تفعيل</button>
+          <button type="submit" id="auth-submit-btn" class="btn btn-primary">دخول</button>
         </form>
+        <label class="remember-row">
+          <input type="checkbox" id="remember-me" checked>
+          <span>تذكرني على هذا الجهاز</span>
+        </label>
         <p id="auth-error" class="form-error" role="alert" aria-live="polite"></p>
       </section>
 
@@ -156,7 +149,7 @@
     </main>
 
     <footer class="footer">
-      <p class="storage-note">البرومتات عامة ومتاحة لجميع الزوّار عبر GitHub</p>
+      <p class="storage-note">البرومتات عامة ومتاحة لجميع الزوّار</p>
       <div class="backup-actions">
         <button type="button" id="export-btn" class="link-btn">تنزيل البرومتات (JSON)</button>
       </div>
